@@ -6,6 +6,7 @@ import Workspace.ir;
 import Workspace.cli;
 import pipeline;
 import llvmtool;
+import llvmapi;
 import native;
 import Workspace.emit_llvm;
 
@@ -19,11 +20,12 @@ func usage(): void {
     echo "  zsc check [--strict] [--native] <plik.zs>   składnia + sema (--native: zgodność z backendem natywnym)";
     echo "  zsc analyze <plik.zs>                  analiza ucieczki: klasy pamięci ZAMM dla alokacji";
     echo "  zsc runtime [-o <plik.o>]              zbuduj obiekt runtime (zs_rt.c) i wypisz ścieżkę";
+    echo "  zsc jit <plik.zs> [argumenty...]       wykonaj w procesie (ORC JIT przez LLVM-C API; bez pliku wykonywalnego)";
     echo "  zsc toolchain                          wykryte narzędzia LLVM i ich wersje";
     echo "  zsc stages | --tokens <plik> | --version | --help";
     echo "opcje toolchaina: --llvm-bin <katalog>  --linker <sterownik>  --runtime-obj <plik.o>  --ldflags \"...\"  --allow-older-llvm";
     echo "kody wyjścia: 0 ok, 1 błąd (składnia, konstrukcja spoza podzbioru, błąd narzędzia), 2 użycie, 3 brak/za stary toolchain LLVM";
-    echo "zmienne: ZS_HOME, ZS_LLVM_BIN, ZS_LINKER, ZS_RUNTIME_OBJ, ZS_CACHE, ZS_ALLOW_OLD_LLVM";
+    echo "zmienne: ZS_HOME, ZS_LLVM_BIN, ZS_LINKER, ZS_RUNTIME_OBJ, ZS_CACHE, ZS_ALLOW_OLD_LLVM, ZS_LLVM_API (1|0), ZS_LLVM_SHIM";
 }
 
 func check(string $file, bool $strict = false, bool $nativeMode = false): int {
@@ -80,7 +82,7 @@ func build(string $file, $opts, $scriptDir): int {
     if ($kind === "ir") {
         try { $fe = native.frontend($file, true); }
         catch (Exception $e) { eecho($e->getMessage()); return 1; }
-        $res = ir.lower($fe["ast"]);
+        $res = ir.lower_ex($fe["ast"], true);
         echo ir.report($res);
         foreach ($res["errors"] as $e) { eecho($file . ":" . $e[0] . ": błąd [" . $e[1] . "]: " . $e[2]); }
         return count($res["errors"]) > 0 ? 1 : 0;
@@ -103,7 +105,13 @@ func run(string $file, $opts, $extra, $scriptDir): int {
     return $status;
 }
 
-func toolchain_cmd($opts): int {
+func toolchain_cmd($opts, $scriptDir): int {
+    $api = llvmapi.detect($opts, native.zs_root($scriptDir));
+    if ($api["ok"]) {
+        echo "backend: LLVM-C API (extern, nagłówki llvm-c " . $api["version"] . ")";
+        foreach ($api["lines"] as $l) { echo "  " . $l; }
+        echo "host: " . llvmapi.host_triple();
+    } else { echo "backend: narzędzia opt/llc/clang (LLVM-C API: " . $api["err"] . ")"; }
     $tc = llvmtool.detect($opts);
     echo "wymagany LLVM >= " . $tc["min"];
     foreach ($tc["lines"] as $l) { echo "  " . $l; }
@@ -114,12 +122,12 @@ func toolchain_cmd($opts): int {
 }
 
 func runtime_cmd($opts, $scriptDir): int {
-    $tc = native.toolchain($opts);
+    $tc = native.backend($opts, $scriptDir);
     if ($tc === null) { return 3; }
     $root = native.zs_root($scriptDir);
     if ($root === null) { eecho("zsc: nie znaleziono Z-Sharp — ustaw ZS_HOME"); return 1; }
     $target = $opts["options"]["target"] ?? "host";
-    $triple = $target === "host" ? llvmtool.host_triple($tc) : $target;
+    $triple = $target === "host" ? ((($tc["api"] ?? false) === true) ? llvmapi.host_triple() : llvmtool.host_triple($tc)) : $target;
     $r = llvmtool.runtime_obj($tc, $root, $triple, $opts, native.opt_level($opts));
     if (!$r["ok"]) { eecho($r["err"]); return 1; }
     $dest = $opts["options"]["o"] ?? null;
@@ -131,7 +139,7 @@ func runtime_cmd($opts, $scriptDir): int {
 func main(): int {
     $argv = System.args();
     $scriptDir = System.dirname($argv[0]);
-    $r = cli.parse($argv, ["o", "target", "emit", "backend", "llvm-bin", "linker", "runtime-obj", "ldflags"]);
+    $r = cli.parse($argv, ["o", "target", "emit", "backend", "llvm-bin", "linker", "runtime-obj", "ldflags", "llvm-shim"]);
     $pos = $r["positional"];
     $flags = $r["flags"];
     if (has_key($flags, "--version")) { echo "zsc " . System.version; return 0; }
@@ -146,12 +154,13 @@ func main(): int {
         foreach (pipeline.stages() as $s) { echo pad_right($s["name"], 20) . pad_right($s["status"], 8) . $s["impl"]; }
         return 0;
     }
-    if ($cmd === "toolchain") { return toolchain_cmd($r); }
+    if ($cmd === "toolchain") { return toolchain_cmd($r, $scriptDir); }
     if ($cmd === "runtime") { return runtime_cmd($r, $scriptDir); }
     if (count($pos) < 2) { usage(); return 2; }
     if ($cmd === "check") { return check($pos[1], has_key($flags, "--strict"), has_key($flags, "--native")); }
     if ($cmd === "analyze") { return analyze($pos[1]); }
     if ($cmd === "build") { return build($pos[1], $r, $scriptDir); }
+    if ($cmd === "jit") { return native.jit($pos[1], $r, array_slice($pos, 2, count($pos) - 2), $scriptDir); }
     if ($cmd === "run") { return run($pos[1], $r, array_slice($pos, 2, count($pos) - 2), $scriptDir); }
     eecho("zsc: nieznane polecenie " . $cmd);
     usage();

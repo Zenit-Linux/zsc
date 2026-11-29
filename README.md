@@ -27,3 +27,5 @@ Stan zweryfikowany: Linux x86-64, LLVM 21.1.8. Inne platformy i kompilacja skro�
 Od tej wersji: `extern "lib" { ... }` (libc i inne biblioteki, `-l<lib>`), `using`, `await`, zagnieżdżone `func`.
 
 Backend LLVM-C API (`extern`, nagłówki llvm-c 21; most `libzsllvm.so` z `scripts/build-zsllvm.sh`), `zsc jit` (ORC), fallback na opt/llc/clang. Zob. `Z-Sharp/docs/LLVM_API.md`.
+
+**Runtime wlinkowany w binarkę.** Wybór runtime przez wspólne `rtroot.resolve` (Z-Sharp): `ZS_HOME` → `share/z-sharp` obok binarki → kopia wkompilowana w binarkę → `Workspace`; każdy kandydat jest walidowany, więc błędny `ZS_HOME` nie psuje budowy.

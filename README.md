@@ -23,3 +23,7 @@ Kody wyjścia: 0 ok · 1 błąd (składnia, konstrukcja spoza podzbioru natywneg
 
 Bootstrap i zależności: `Z-Sharp/docs/BOOTSTRAP.md`. Testy: `tests/run.sh`.
 Stan zweryfikowany: Linux x86-64, LLVM 21.1.8. Inne platformy i kompilacja skrośna — niesprawdzone.
+
+Od tej wersji: `extern "lib" { ... }` (libc i inne biblioteki, `-l<lib>`), `using`, `await`, zagnieżdżone `func`.
+
+Backend LLVM-C API (`extern`, nagłówki llvm-c 21; most `libzsllvm.so` z `scripts/build-zsllvm.sh`), `zsc jit` (ORC), fallback na opt/llc/clang. Zob. `Z-Sharp/docs/LLVM_API.md`.

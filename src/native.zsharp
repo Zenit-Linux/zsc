@@ -5,7 +5,9 @@ import Workspace.sema;
 import Workspace.ir;
 import Workspace.link;
 import Workspace.emit_llvm;
+import Workspace.rtroot;
 import llvmtool;
+import llvmapi;
 
 ##
  * Sterownik natywnego backendu zsc: źródło -> AST -> sema -> IR -> LLVM IR -> opt -> llc -> linker (+ runtime) -> binarka.
@@ -37,7 +39,7 @@ func zs_root($scriptDir) {
         if (File.exists($c . "/runtime/native/zs_rt.c")) { return $c; }
     }
     $f = System.resolveImport(["Workspace", "cli"], $scriptDir);
-    if ($f === null) { return null; }
+    if ($f === null) { return rtroot.root(); }       # brak Z-Sharp w systemie: wkompilowane źródła runtime
     return System.dirname(System.dirname($f));
 }
 
@@ -71,7 +73,7 @@ func print_warnings($file, $warnings) {
  * Zwraca IR albo null, jeśli były błędy.
 ##
 func lower_or_report($file, $ast) {
-    $res = ir.lower($ast);
+    $res = ir.lower_ex($ast, true);
     if (count($res["errors"]) === 0) { return $res; }
     foreach ($res["errors"] as $e) { eecho($file . ":" . $e[0] . ": błąd [" . $e[1] . "]: " . $e[2]); }
     eecho("zsc: " . count($res["errors"]) . " błędów — pełny język działa przez `zsc build --emit zbc` (uruchamianie: zsi)");
@@ -93,6 +95,21 @@ func toolchain($opts) {
 }
 
 ##
+ * Wybór backendu LLVM: LLVM-C API (extern, nagłówki llvm-c 21) albo narzędzia opt/llc/clang.
+ * Zwraca tablicę toolchaina (z "api" => true dla LLVM-C) albo null (komunikat już wypisany).
+##
+func backend($opts, $scriptDir) {
+    $m = llvmapi.mode($opts);
+    if ($m !== "off") {
+        $root = zs_root($scriptDir);
+        $a = llvmapi.detect($opts, $root);
+        if ($a["ok"]) { return $a; }
+        if ($m === "force") { eecho($a["err"]); return null; }
+    }
+    return toolchain($opts);
+}
+
+##
  * Etapy backendu: frontend -> IR -> .ll. Zwraca ["ll" => tekst, "triple" => ..., "explicit" => bool] albo null.
 ##
 func make_ll($file, $opts, $tc) {
@@ -103,17 +120,17 @@ func make_ll($file, $opts, $tc) {
     if ($irr === null) { return null; }
     $target = $opts["options"]["target"] ?? "host";
     $explicit = $target !== "host";
-    $triple = $explicit ? $target : llvmtool.host_triple($tc);
+    $triple = $explicit ? $target : ((($tc["api"] ?? false) === true) ? llvmapi.host_triple() : llvmtool.host_triple($tc));
     try { $ll = emit_llvm.generate($irr, $triple); }
     catch (Exception $e) { eecho("zsc: błąd wewnętrzny backendu LLVM: " . $e->getMessage()); return null; }
-    return ["ll" => $ll, "triple" => $triple, "explicit" => $explicit];
+    return ["ll" => $ll, "triple" => $triple, "explicit" => $explicit, "libs" => $irr["libs"]];
 }
 
 ##
  * Kompilacja do wskazanego rodzaju wyjścia: ll | bc | asm | obj | exe. Zwraca 0 albo kod błędu.
 ##
 func compile($file, $kind, $out, $opts, $scriptDir) {
-    $tc = toolchain($opts);
+    $tc = backend($opts, $scriptDir);
     if ($tc === null) { return 3; }
     $m = make_ll($file, $opts, $tc);
     if ($m === null) { return 1; }
@@ -121,6 +138,7 @@ func compile($file, $kind, $out, $opts, $scriptDir) {
     $level = opt_level($opts);
     $tmp = llvmtool.tmp_dir();
     $keep = has_key($opts["flags"], "--keep-temps");
+    if (($tc["api"] ?? false) === true) { return compile_api($tc, $m, $kind, $out, $opts, $scriptDir, $level, $tmp, $keep); }
     $ll = $tmp . "/prog.ll";
     $bc = $tmp . "/prog.bc";
     File.write($ll, $m["ll"]);
@@ -144,10 +162,50 @@ func compile($file, $kind, $out, $opts, $scriptDir) {
     if ($root === null) { eecho("zsc: nie znaleziono Z-Sharp — ustaw ZS_HOME"); return 1; }
     $rt = llvmtool.runtime_obj($tc, $root, $m["triple"], $opts, $level);
     if (!$rt["ok"]) { eecho($rt["err"]); return 1; }
-    $r = llvmtool.link($tc, [$o1, $rt["path"]], $out, $m["triple"], $m["explicit"], $opts);
+    $r = llvmtool.link($tc, [$o1, $rt["path"]], $out, $m["triple"], $m["explicit"], $opts, $m["libs"]);
     if (!$r["ok"]) { eecho($r["err"]); return 1; }
     if (!$keep) { llvmtool.cleanup($tmp); }
     return 0;
+}
+
+##
+ * Ścieżka LLVM-C API: .ll -> (LLVMRunPasses + LLVMTargetMachineEmitToFile) -> .o/.s/.bc; exe = obiekt + runtime + sterownik C.
+##
+func compile_api($tc, $m, $kind, $out, $opts, $scriptDir, $level, $tmp, $keep) {
+    if ($kind === "bc" || $kind === "asm" || $kind === "obj") {
+        $r = llvmapi.emit($m["ll"], $m["triple"], $level, $kind, $out);
+        if (!$r["ok"]) { eecho($r["err"]); return 1; }
+        if (!$keep) { llvmtool.cleanup($tmp); }
+        return 0;
+    }
+    $o1 = $tmp . "/prog.o";
+    $r = llvmapi.emit($m["ll"], $m["triple"], $level, "obj", $o1);
+    if (!$r["ok"]) { eecho($r["err"]); return 1; }
+    $root = zs_root($scriptDir);
+    if ($root === null) { eecho("zsc: nie znaleziono Z-Sharp — ustaw ZS_HOME"); return 1; }
+    $rt = llvmtool.runtime_obj($tc, $root, $m["triple"], $opts, $level);
+    if (!$rt["ok"]) { eecho($rt["err"]); return 1; }
+    $l = llvmtool.link($tc, [$o1, $rt["path"]], $out, $m["triple"], $m["explicit"], $opts, $m["libs"]);
+    if (!$l["ok"]) { eecho($l["err"]); return 1; }
+    if (!$keep) { llvmtool.cleanup($tmp); }
+    return 0;
+}
+
+##
+ * zsc jit: program wykonywany w procesie przez ORC LLJIT (LLVM-C), bez pliku wykonywalnego i bez linkera.
+##
+func jit($file, $opts, $extra, $scriptDir) {
+    $tc = llvmapi.detect($opts, zs_root($scriptDir));
+    if (!$tc["ok"]) { eecho($tc["err"]); return 3; }
+    $m = make_ll($file, $opts, $tc);
+    if ($m === null) { return 1; }
+    $root = zs_root($scriptDir);
+    if ($root === null) { eecho("zsc: nie znaleziono Z-Sharp — ustaw ZS_HOME"); return 1; }
+    $rt = llvmtool.runtime_obj($tc, $root, $m["triple"], $opts, opt_level($opts));
+    if (!$rt["ok"]) { eecho($rt["err"]); return 1; }
+    $r = llvmapi.jit($m["ll"], $rt["path"], $extra);
+    if (!$r["ok"]) { eecho($r["err"]); return 1; }
+    return $r["rc"];
 }
 
 func build_exe($file, $out, $opts, $scriptDir) {

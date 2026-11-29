@@ -1,0 +1,125 @@
+namespace llvmapi;
+
+import llvmtool;
+
+##
+ * Backend LLVM przez LLVM-C API (nagłówki llvm-c z LLVM 21) zamiast procesów opt / llc.
+ *
+ * Z# woła bibliotekę mostu libzsllvm (Z-Sharp/runtime/llvm/zsllvm.c, budowana przez scripts/build-zsllvm.sh)
+ * systemem `extern "c"`; funkcje zs_llvm_* siedzą w runtime (zs_rt.c) i ładują most przez dlopen,
+ * więc brak LLVM 21 nigdy nie psuje samego zsc — wtedy działa klasyczna ścieżka opt/llc/clang (llvmtool).
+ *
+ * Tryby (--llvm-api / --no-llvm-api, ZS_LLVM_API=1|0): auto (domyślnie: API jeśli dostępne), force (błąd, gdy brak), off.
+ *
+ * Linkowanie nadal robi sterownik C (cc/clang/gcc): LLVM-C nie ma API linkera.
+ * Obiekt runtime (zs_rt.c) buduje się raz i trafia do cache — jak w ścieżce narzędziowej.
+##
+
+extern "c" {
+    func zs_llvm_open(string $path): int;
+    func zs_llvm_version(): string;
+    func zs_llvm_triple(): string;
+    func zs_llvm_error(): string;
+    func zs_llvm_emit(string $ll, string $triple, int $level, int $kind, string $out): string;
+    func zs_llvm_jit(string $ll, string $rtobj, string $args): int;
+}
+
+func mode($opts) {
+    if (has_key($opts["flags"], "--no-llvm-api")) { return "off"; }
+    if (has_key($opts["flags"], "--llvm-api")) { return "force"; }
+    $e = System.env("ZS_LLVM_API");
+    if ($e === "0") { return "off"; }
+    if ($e === "1") { return "force"; }
+    return "auto";
+}
+
+func shim_candidates($root, $opts) {
+    $c = [];
+    $o = $opts["options"]["llvm-shim"] ?? null;
+    if ($o !== null && $o !== "") { $c[] = $o; }
+    $e = System.env("ZS_LLVM_SHIM");
+    if ($e !== null && $e !== "") { $c[] = $e; }
+    if ($root !== null) {
+        $c[] = $root . "/runtime/llvm/build/libzsllvm.so";
+        $c[] = $root . "/lib/libzsllvm.so";
+        $c[] = $root . "/../lib/libzsllvm.so";
+    }
+    $c[] = "libzsllvm.so";
+    return $c;
+}
+
+func major_of($v) {
+    $n = "";
+    foreach (chars($v) as $ch) {
+        if (!is_digit($ch)) { break; }
+        $n .= $ch;
+    }
+    return $n === "" ? 0 : intval($n);
+}
+
+# pierwszy C kompilator do zbudowania runtime: clang, potem cc/gcc
+func find_cc() {
+    foreach (["clang-21", "clang", "cc", "gcc"] as $c) {
+        try {
+            $r = Process.run($c, ["--version"]);
+            if ($r["status"] === 0) { return $c; }
+        } catch (Exception $e) { }
+    }
+    return null;
+}
+
+##
+ * Zwraca tablicę „toolchaina” zgodną z llvmtool (ok, major, min, clang = kompilator C, lines) + "api" => true,
+ * albo ["ok" => false, "err" => ...].
+##
+func detect($opts, $root) {
+    $min = llvmtool.allow_old($opts) ? llvmtool.MIN_MAJOR_LEGACY() : llvmtool.MIN_MAJOR();
+    $tried = [];
+    foreach (shim_candidates($root, $opts) as $path) {
+        $ok = 0;
+        try { $ok = zs_llvm_open($path); }
+        catch (Exception $e) { return ["ok" => false, "err" => "zsc: LLVM-C API niedostępne w tym środowisku (" . $e->getMessage() . ")"]; }
+        if ($ok === 1) {
+            $ver = zs_llvm_version();
+            $major = major_of($ver);
+            if ($major < $min) {
+                return ["ok" => false, "err" => "zsc: libzsllvm (" . $path . ") jest zbudowana z LLVM " . $ver . " — wymagany LLVM >= " . $min . " (scripts/build-zsllvm.sh)"];
+            }
+            $cc = find_cc();
+            return ["ok" => true, "api" => true, "major" => $major, "min" => $min, "clang" => $cc, "ccIsClang" => $cc !== null && contains($cc, "clang"),
+                    "version" => $ver, "shim" => $path, "lines" => ["LLVM-C API " . $ver . " (" . $path . ")", "kompilator C (runtime, linkowanie): " . ($cc ?? "brak")]];
+        }
+        $tried[] = $path;
+    }
+    return ["ok" => false, "err" => "zsc: nie załadowano libzsllvm (próbowano: " . join($tried, ", ") . ") — zbuduj: Z-Sharp/scripts/build-zsllvm.sh (LLVM >= " . $min . " z nagłówkami llvm-c)"];
+}
+
+func level_num($level) {
+    if ($level === "-O0") { return 0; }
+    if ($level === "-O1") { return 1; }
+    if ($level === "-O3") { return 3; }
+    if ($level === "-Os") { return 4; }
+    if ($level === "-Oz") { return 5; }
+    return 2;
+}
+
+func host_triple() { return zs_llvm_triple(); }
+
+##
+ * .ll -> .o | .s | .bc przez LLVMRunPasses + LLVMTargetMachineEmitToFile. $kind: obj | asm | bc.
+##
+func emit($ll, $triple, $level, $kind, $out) {
+    $k = $kind === "asm" ? 1 : ($kind === "bc" ? 2 : 0);
+    $err = zs_llvm_emit($ll, $triple, level_num($level), $k, $out);
+    if ($err === null || $err === "") { return ["ok" => true]; }
+    return ["ok" => false, "err" => "zsc: LLVM-C: " . $err];
+}
+
+##
+ * Wykonuje program w procesie (ORC LLJIT). $rtobj = obiekt runtime; $args = argumenty programu.
+##
+func jit($ll, $rtobj, $args) {
+    $rc = zs_llvm_jit($ll, $rtobj, join($args, chr(31)));
+    if ($rc <= -1 && $rc >= -100) { return ["ok" => false, "err" => "zsc: ORC JIT: " . zs_llvm_error()]; }
+    return ["ok" => true, "rc" => $rc];
+}

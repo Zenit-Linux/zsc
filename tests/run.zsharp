@@ -28,4 +28,28 @@ out=$(env ZS_LLVM_BIN=$T/fake PATH=$T/fake:/nonexistent $ZSC build $T/h.zs -o $T
 echo 'function ((' > $T/b.zs; $ZSC build $T/b.zs -o $T/z >/dev/null 2>&1; [ $? = 1 ] && ok "błąd składni => 1" || bad "błąd składni => 1"
 # 7. konformancja
 "$ZS/tests/run_conformance.sh" zsc | tail -1 | grep -q " 0 błędów" && ok conformance || bad conformance
+cat > $T/e2.zs <<'Z'
+extern "c" {
+    func getpid(): int;
+    func strlen(string $s): int;
+    func getenv(string $n): string;
+    func sqrt(float $x): float;
+}
+echo getpid() > 0, strlen("abcd"), getenv("ZS_NO_SUCH_VAR") === null, sqrt(9.0);
+Z
+cat > $T/u2.zs <<'Z'
+class R { public function close() { echo "close"; } }
+func f() { func g($x) { return $x + 1; } return g(1); }
+using new R() as $r { echo "body"; }
+echo f(), await f();
+Z
+[ "$($ZSC run $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "extern libc" || bad "extern libc"
+[ "$($ZSC run $T/u2.zs 2>/dev/null | tr '\n' ' ')" = "body close 2 2 " ] && ok "using/await/func zagnieżdżone" || bad "using/await/func zagnieżdżone"
+# LLVM-C API (extern + libzsllvm; pomijane, gdy most nie jest zbudowany)
+if $ZSC toolchain 2>/dev/null | grep -q "backend: LLVM-C API"; then
+    ZS_LLVM_API=1 $ZSC build $T/e2.zs -o $T/ea >/dev/null 2>&1 && [ "$($T/ea)" = "true 4 true 3.0" ] && ok "LLVM-C API: build" || bad "LLVM-C API: build"
+    [ "$(ZS_LLVM_API=1 $ZSC jit $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "LLVM-C API: jit (ORC)" || bad "LLVM-C API: jit (ORC)"
+    ZS_LLVM_API=1 $ZSC build $T/e2.zs --emit bc -o $T/e.bc >/dev/null 2>&1 && [ -s $T/e.bc ] && ok "LLVM-C API: --emit bc" || bad "LLVM-C API: --emit bc"
+    ZS_LLVM_API=0 $ZSC build $T/e2.zs -o $T/et >/dev/null 2>&1 && [ "$($T/et)" = "true 4 true 3.0" ] && ok "ścieżka narzędziowa (--no-llvm-api)" || bad "ścieżka narzędziowa (--no-llvm-api)"
+else echo "skip LLVM-C API (zbuduj: scripts/build-zsllvm.sh)"; fi
 exit $fail

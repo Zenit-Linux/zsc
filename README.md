@@ -5,12 +5,12 @@ kodu programu. Jedyny kod C na drodze to wspólny runtime (`Z-Sharp/runtime/nati
 (`~/.cache/zsc`) lub dostarczany gotowy (`--runtime-obj`).
 
 ```
-zsc build prog.zs                    # plik wykonywalny ./prog
-zsc build prog.zs --emit ll|bc|asm|obj|ir|zbc -o wyjście
-zsc build prog.zs -O3 --target aarch64-linux-gnu   # (skrośnie: niezweryfikowane)
-zsc run prog.zs -- argumenty         # zbuduj i uruchom; kod wyjścia programu = kod wyjścia zsc
-zsc check [--strict] [--native] prog.zs
-zsc analyze prog.zs                  # klasy pamięci ZAMM
+zsc build prog.zsharp                    # plik wykonywalny ./prog
+zsc build prog.zsharp --emit ll|bc|asm|obj|ir|zbc -o wyjście
+zsc build prog.zsharp -O3 --target aarch64-linux-gnu   # (skrośnie: niezweryfikowane)
+zsc run prog.zsharp -- argumenty         # zbuduj i uruchom; kod wyjścia programu = kod wyjścia zsc
+zsc check [--strict] [--native] prog.zsharp
+zsc analyze prog.zsharp                  # klasy pamięci ZAMM
 zsc toolchain                        # wykryte opt/llc/clang i ich wersje
 zsc runtime [-o zs_rt.o]             # zbuduj obiekt runtime
 ```

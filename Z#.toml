@@ -1,6 +1,7 @@
 [package]
 name = "zsc"
 version = "0.1.0"
+edition = "0.2"
 kind = "bin"
 entry = "src/main.zsharp"
 description = "Kompilator AOT Z# (frontend, IR, backend LLVM -> binarka natywna)"

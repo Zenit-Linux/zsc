@@ -1,5 +1,7 @@
 # zsc — kompilator Z# (backend LLVM >= 21)
 
+**Wersja 0.1.0** (numeracja: `Z-Sharp/docs/VERSIONING.md`). Obsługuje cechy i kompilację warunkową `#[when(...)]` (edycja 0.2) przez zmienne `ZS_FEATURES`, `ZS_FLAGS`, `ZS_PROFILE`, `ZS_EDITION` — zob. `Z-Sharp/docs/FEATURES.md`. Dyrektywy `z#:link-*` ze skryptu `.build` trafiają do `--ldflags`.
+
 `zsc` to niezależny backend: **Z# → AST → sema → IR → LLVM IR → `opt` → `llc` → linker**. Nie transpiluje do C i nie woła kompilatora C dla
 kodu programu. Jedyny kod C na drodze to wspólny runtime (`Z-Sharp/runtime/native/zs_rt.c`), kompilowany raz do cache
 (`~/.cache/zsc`) lub dostarczany gotowy (`--runtime-obj`).

@@ -6,6 +6,7 @@ import Workspace.ir;
 import Workspace.link;
 import Workspace.emit_llvm;
 import Workspace.rtroot;
+import Workspace.features;
 import llvmtool;
 import llvmapi;
 
@@ -41,7 +42,7 @@ func zs_root($scriptDir) {
 ##
 func frontend($file, $doLink = false) {
     if (!File.exists($file)) { throw new Exception("zsc: nie znaleziono pliku " . $file); }
-    try { $ast = parser.parse(File.read($file)); }
+    try { $ast = parser.parse(features.load($file)); }
     catch (Exception $e) {
         # komunikaty parsera/lexera zaczynają się od `linia:kolumna:`
         throw new Exception($file . ":" . $e->getMessage());

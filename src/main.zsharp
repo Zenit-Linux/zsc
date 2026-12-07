@@ -11,7 +11,7 @@ import native;
 import Workspace.emit_llvm;
 
 func usage(): void {
-    echo "zsc — kompilator Z# 0.0.1 (backend LLVM >= 21)";
+    echo "zsc — kompilator Z# 0.1.0 (backend LLVM >= 21)";
     echo "użycie:";
     echo "  zsc build <plik.zsharp> [-o <wyjście>] [--emit exe|obj|asm|bc|ll|ir|zbc] [-O0|-O1|-O2|-O3|-Os|-Oz] [--target <triple>]";
     echo "      Z# -> AST -> sema -> IR -> LLVM IR -> opt -> llc -> linker (+ runtime). Domyślnie: plik wykonywalny.";
@@ -142,7 +142,7 @@ func main(): int {
     $r = cli.parse($argv, ["o", "target", "emit", "backend", "llvm-bin", "linker", "runtime-obj", "ldflags", "llvm-shim"]);
     $pos = $r["positional"];
     $flags = $r["flags"];
-    if (has_key($flags, "--version")) { echo "zsc " . System.version; return 0; }
+    if (has_key($flags, "--version")) { echo "zsc 0.1.0"; return 0; }
     if (has_key($flags, "--help") || has_key($flags, "-h")) { usage(); return 0; }
     if (has_key($flags, "--tokens") && count($pos) === 1) {
         foreach (lexer.tokenize(File.read($pos[0])) as $t) { echo $t["line"] . ":" . $t["col"] . "\t" . $t["kind"] . "\t" . $t["text"]; }

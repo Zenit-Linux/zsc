@@ -22,12 +22,12 @@ echo 'exit(7);' > $T/e.zs; $ZSC run $T/e.zs >/dev/null 2>&1; [ $? = 7 ] && ok "r
 $ZSC build $T/h.zs --backend c -o $T/x >/dev/null 2>&1; [ $? = 2 ] && ok "backend c odrzucony" || bad "backend c odrzucony"
 # 5. za stary LLVM: atrapa llc/opt z wersją 18 => kod 3, czytelny komunikat
 mkdir $T/fake; for t in opt llc clang; do printf '#!/bin/sh\necho "LLVM version 18.1.0"\n' > $T/fake/$t; chmod +x $T/fake/$t; done
-out=$(env ZS_LLVM_BIN=$T/fake PATH=$T/fake:/nonexistent $ZSC build $T/h.zs -o $T/y 2>&1); rc=$?
+out=$(env ZS_LLVM_BIN=$T/fake PATH=$T/fake:/nonexistent $ZSC build $T/h.zs --no-llvm-api -o $T/y 2>&1); rc=$?
 [ $rc = 3 ] && echo "$out" | grep -q "za starą wersję" && ok "odmowa dla LLVM 18" || bad "odmowa dla LLVM 18 (rc=$rc)"
 # 6. błąd kompilacji => 1
 echo 'function ((' > $T/b.zs; $ZSC build $T/b.zs -o $T/z >/dev/null 2>&1; [ $? = 1 ] && ok "błąd składni => 1" || bad "błąd składni => 1"
 # 7. konformancja
-"$ZS/tests/run_conformance.sh" zsc | tail -1 | grep -q " 0 błędów" && ok conformance || bad conformance
+zsi "$ZS/tests/run_conformance.zsharp" zsc | tail -1 | grep -q " 0 błędów" && ok conformance || bad conformance
 cat > $T/e2.zs <<'Z'
 extern "c" {
     func getpid(): int;

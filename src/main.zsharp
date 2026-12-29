@@ -138,6 +138,7 @@ func runtime_cmd($opts, $scriptDir): int {
 
 func main(): int {
     $argv = System.args();
+    if (System.env("ZS_RT") === "c") { echo "zsc: tryb ZS_RT=c został usunięty (runtime natywny jest w Z#); usuń zmienną ZS_RT"; return 2; }
     $scriptDir = System.dirname($argv[0]);
     $r = cli.parse($argv, ["o", "target", "emit", "backend", "llvm-bin", "linker", "runtime-obj", "ldflags", "llvm-shim"]);
     $pos = $r["positional"];

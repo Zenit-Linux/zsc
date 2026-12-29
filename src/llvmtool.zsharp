@@ -229,7 +229,7 @@ func runtime_obj($tc, $root, $triple, $opts, $level) {
         return ["ok" => false, "err" => "zsc: do zbudowania runtime potrzebny jest clang >= " . $tc["min"] . " (albo gotowy obiekt: --runtime-obj)"];
     }
     $lv = ($level === "-O0") ? "-O0" : "-O2";
-    $key = "rt-" . $ss["size"] . "-" . $ss["mtime"] . "-" . $hs["size"] . "-" . $hs["mtime"] . "-" . sanitize($triple) . "-" . $lv . "-llvm" . $tc["major"] . ".o";
+    $key = "rt-" . $ss["size"] . "-" . $ss["mtime"] . "-" . $hs["size"] . "-" . $hs["mtime"] . "-" . sanitize($triple) . "-" . $lv . "-llvm" . $tc["major"] . (System.env("ZS_RT") === "c" ? "-c" : "-z") . ".o";
     $dir = cache_dir();
     $obj = $dir . "/" . $key;
     if (File.exists($obj)) { return ["ok" => true, "path" => $obj]; }
@@ -238,6 +238,7 @@ func runtime_obj($tc, $root, $triple, $opts, $level) {
     $dest = Directory.exists($dir) ? $tmp : (tmp_dir() . "/zs_rt.o");
     $args = ["-c", $src, "-o", $dest, $lv, "-std=gnu11", "-w", "-fPIC", "-I", $root . "/runtime/include"];
     if (($tc["ccIsClang"] ?? true) === true) { $args[] = "--target=" . $triple; }
+    if (System.env("ZS_RT") !== "c") { $args[] = "-DZS_NO_UCD"; $args[] = "-DZS_NO_PORTED"; }
     $r = run_tool($cc, $args, "clang (runtime)");
     if (!$r["ok"]) { return $r; }
     if ($dest === $tmp) { File.rename($tmp, $obj); return ["ok" => true, "path" => $obj]; }

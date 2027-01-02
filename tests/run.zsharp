@@ -1,55 +1,123 @@
-#!/bin/bash
-# Testy zsc (backend LLVM >= 21). Wymaga: zsc w PATH lub ZSC, LLVM >= 21 (ZS_LLVM_BIN), Z-Sharp obok (../Z-Sharp).
-HERE=$(cd "$(dirname "$0")" && pwd); ZS=${ZS_HOME:-$HERE/../Z-Sharp}; export ZS_HOME=$ZS
-ZSC=$(command -v ${ZSC:-zsc}); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; fail=0
-ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
-cat > $T/h.zs <<'Z'
-function f($n) { return $n < 2 ? $n : f($n - 1) + f($n - 2); }
-echo "fib", f(15);
-Z
-# 1. toolchain
-$ZSC toolchain >/dev/null && ok toolchain || bad toolchain
-# 2. emisje: ll, bc, obj, asm, exe, run
-for k in ll bc obj asm; do $ZSC build $T/h.zs --emit $k -o $T/h.$k >/dev/null 2>&1 && [ -s $T/h.$k ] && ok "emit $k" || bad "emit $k"; done
-head -c 4 $T/h.bc | grep -q BC && ok "bc magic" || bad "bc magic"
-grep -q "define" $T/h.ll && ok "ll zawiera IR" || bad "ll zawiera IR"
-$ZSC build $T/h.zs -o $T/h >/dev/null 2>&1 && [ "$($T/h)" = "fib 610" ] && ok exe || bad exe
-[ "$($ZSC run $T/h.zs 2>/dev/null)" = "fib 610" ] && ok run || bad run
-for o in -O0 -O1 -O2 -O3 -Os -Oz; do $ZSC build $T/h.zs -o $T/h_o $o >/dev/null 2>&1 && [ "$($T/h_o)" = "fib 610" ] && ok "opt $o" || bad "opt $o"; done
-# 3. kod wyjścia programu przechodzi przez run
-echo 'exit(7);' > $T/e.zs; $ZSC run $T/e.zs >/dev/null 2>&1; [ $? = 7 ] && ok "run exit code" || bad "run exit code"
-# 4. brak C: --backend c odrzucony (kod 2)
-$ZSC build $T/h.zs --backend c -o $T/x >/dev/null 2>&1; [ $? = 2 ] && ok "backend c odrzucony" || bad "backend c odrzucony"
-# 5. za stary LLVM: atrapa llc/opt z wersją 18 => kod 3, czytelny komunikat
-mkdir $T/fake; for t in opt llc clang; do printf '#!/bin/sh\necho "LLVM version 18.1.0"\n' > $T/fake/$t; chmod +x $T/fake/$t; done
-out=$(env ZS_LLVM_BIN=$T/fake PATH=$T/fake:/nonexistent $ZSC build $T/h.zs --no-llvm-api -o $T/y 2>&1); rc=$?
-[ $rc = 3 ] && echo "$out" | grep -q "za starą wersję" && ok "odmowa dla LLVM 18" || bad "odmowa dla LLVM 18 (rc=$rc)"
-# 6. błąd kompilacji => 1
-echo 'function ((' > $T/b.zs; $ZSC build $T/b.zs -o $T/z >/dev/null 2>&1; [ $? = 1 ] && ok "błąd składni => 1" || bad "błąd składni => 1"
-# 7. konformancja
-zsi "$ZS/tests/run_conformance.zsharp" zsc | tail -1 | grep -q " 0 błędów" && ok conformance || bad conformance
-cat > $T/e2.zs <<'Z'
-extern "c" {
-    func getpid(): int;
-    func strlen(string $s): int;
-    func getenv(string $n): string;
-    func sqrt(float $x): float;
+#!/usr/bin/env zsi
+##
+ * Testy zsc (backend LLVM >= 21). Wymaga zsc (ZSC, domyślnie `zsc` z PATH), zsi, LLVM >= 21 (ZS_LLVM_BIN) i Z-Sharp obok (../Z-Sharp).
+ * Użycie: zsi tests/run.zsharp        Kod wyjścia: 0 gdy wszystko ok, 1 gdy któryś test nie przeszedł.
+##
+import Std.Os;
+import Std.Path;
+
+class Res { public static $fail = 0; }
+class Tool { public static $zsc = "zsc"; }
+
+func ok($name) { echo "ok   " . $name; }
+func bad($name) { echo "FAIL " . $name; Res.fail = 1; }
+func check($name, $cond) { if ($cond) { ok($name); } else { bad($name); } }
+
+func zsc($args) { return Os.run(Tool.zsc, $args); }
+func lines($s) { return replace($s, "\n", " "); }
+
+func write($t, $name, $text) {
+    Os.writeFile($t . "/" . $name, $text);
+    return $t . "/" . $name;
 }
-echo getpid() > 0, strlen("abcd"), getenv("ZS_NO_SUCH_VAR") === null, sqrt(9.0);
-Z
-cat > $T/u2.zs <<'Z'
-class R { public function close() { echo "close"; } }
-func f() { func g($x) { return $x + 1; } return g(1); }
-using new R() as $r { echo "body"; }
-echo f(), await f();
-Z
-[ "$($ZSC run $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "extern libc" || bad "extern libc"
-[ "$($ZSC run $T/u2.zs 2>/dev/null | tr '\n' ' ')" = "body close 2 2 " ] && ok "using/await/func zagnieżdżone" || bad "using/await/func zagnieżdżone"
+
+# czy uruchomiony program wypisał dokładnie $want (bez końcowych białych znaków)
+func prints($program, $want) { return trim(Os.run($program, [])["stdout"]) === $want; }
+
+# zsc build $src -o $out <opcje>; program wynikowy ma wypisać $want
+func builds($src, $out, $opts, $want) {
+    $args = ["build", $src, "-o", $out];
+    foreach ($opts as $o) { $args[] = $o; }
+    return zsc($args)["status"] === 0 && prints($out, $want);
+}
+
+func nonEmpty($path) { return Os.isFile($path) && Os.size($path) > 0; }
+
+func emitTests($t, $h) {
+    foreach (["ll", "bc", "obj", "asm"] as $k) {
+        $r = zsc(["build", $h, "--emit", $k, "-o", $t . "/h." . $k]);
+        check("emit " . $k, $r["status"] === 0 && nonEmpty($t . "/h." . $k));
+    }
+    check("bc magic", nonEmpty($t . "/h.bc") && starts_with(Os.readFile($t . "/h.bc"), "BC"));
+    check("ll zawiera IR", nonEmpty($t . "/h.ll") && contains(Os.readFile($t . "/h.ll"), "define"));
+    check("exe", builds($h, $t . "/h", [], "fib 610"));
+    check("run", trim(zsc(["run", $h])["stdout"]) === "fib 610");
+    foreach (["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"] as $o) {
+        check("opt " . $o, builds($h, $t . "/h_o", [$o], "fib 610"));
+    }
+}
+
+# 5. za stary LLVM: atrapa llc/opt/clang z wersją 18 => kod 3, czytelny komunikat
+func oldLlvmTest($t, $h) {
+    $fake = $t . "/fake";
+    Os.mkdir($fake);
+    $zsi = Os.which(Os.env("ZSI", "zsi"));
+    foreach (["opt", "llc", "clang"] as $name) {
+        Os.writeFile($fake . "/" . $name, "#!" . $zsi . "\necho \"LLVM version 18.1.0\";\n");
+        Os.chmod($fake . "/" . $name, 493);
+    }
+    $path = Os.env("PATH", "");
+    $bin = System.env("ZS_LLVM_BIN");
+    System.setEnv("ZS_LLVM_BIN", $fake);
+    System.setEnv("PATH", $fake . ":/nonexistent");
+    $r = zsc(["build", $h, "--no-llvm-api", "-o", $t . "/y"]);
+    System.setEnv("PATH", $path);
+    if ($bin === null) { System.unsetEnv("ZS_LLVM_BIN"); } else { System.setEnv("ZS_LLVM_BIN", $bin); }
+    check("odmowa dla LLVM 18 (rc=" . $r["status"] . ")", $r["status"] === 3 && contains($r["stdout"] . $r["stderr"], "za starą wersję"));
+}
+
 # LLVM-C API (extern + libzsllvm; pomijane, gdy most nie jest zbudowany)
-if $ZSC toolchain 2>/dev/null | grep -q "backend: LLVM-C API"; then
-    ZS_LLVM_API=1 $ZSC build $T/e2.zs -o $T/ea >/dev/null 2>&1 && [ "$($T/ea)" = "true 4 true 3.0" ] && ok "LLVM-C API: build" || bad "LLVM-C API: build"
-    [ "$(ZS_LLVM_API=1 $ZSC jit $T/e2.zs 2>/dev/null)" = "true 4 true 3.0" ] && ok "LLVM-C API: jit (ORC)" || bad "LLVM-C API: jit (ORC)"
-    ZS_LLVM_API=1 $ZSC build $T/e2.zs --emit bc -o $T/e.bc >/dev/null 2>&1 && [ -s $T/e.bc ] && ok "LLVM-C API: --emit bc" || bad "LLVM-C API: --emit bc"
-    ZS_LLVM_API=0 $ZSC build $T/e2.zs -o $T/et >/dev/null 2>&1 && [ "$($T/et)" = "true 4 true 3.0" ] && ok "ścieżka narzędziowa (--no-llvm-api)" || bad "ścieżka narzędziowa (--no-llvm-api)"
-else echo "skip LLVM-C API (zbuduj: scripts/build-zsllvm.sh)"; fi
-exit $fail
+func apiTests($t, $e2) {
+    $want = "true 4 true 3.0";
+    if (!contains(zsc(["toolchain"])["stdout"], "backend: LLVM-C API")) {
+        echo "skip LLVM-C API (zbuduj: zsi scripts/build-zsllvm.zsharp)";
+        return null;
+    }
+    System.setEnv("ZS_LLVM_API", "1");
+    check("LLVM-C API: build", builds($e2, $t . "/ea", [], $want));
+    check("LLVM-C API: jit (ORC)", trim(zsc(["jit", $e2])["stdout"]) === $want);
+    $r = zsc(["build", $e2, "--emit", "bc", "-o", $t . "/e.bc"]);
+    check("LLVM-C API: --emit bc", $r["status"] === 0 && nonEmpty($t . "/e.bc"));
+    System.setEnv("ZS_LLVM_API", "0");
+    check("ścieżka narzędziowa (--no-llvm-api)", builds($e2, $t . "/et", [], $want));
+    System.unsetEnv("ZS_LLVM_API");
+    return null;
+}
+
+func suite($zs, $t) {
+    $h = write($t, "h.zs", "function f(\$n) { return \$n < 2 ? \$n : f(\$n - 1) + f(\$n - 2); }\necho \"fib\", f(15);\n");
+    check("toolchain", zsc(["toolchain"])["status"] === 0);
+    emitTests($t, $h);
+    $e = write($t, "e.zs", "exit(7);\n");
+    check("run exit code", zsc(["run", $e])["status"] === 7);
+    check("backend c odrzucony", zsc(["build", $h, "--backend", "c", "-o", $t . "/x"])["status"] === 2);
+    oldLlvmTest($t, $h);
+    $b = write($t, "b.zs", "function ((\n");
+    check("błąd składni => 1", zsc(["build", $b, "-o", $t . "/z"])["status"] === 1);
+    $c = Os.run(Os.env("ZSI", "zsi"), [$zs . "/tests/run_conformance.zsharp", "zsc"]);
+    $last = split(trim($c["stdout"]), "\n");
+    check("conformance", contains($last[count($last) - 1], " 0 błędów"));
+
+    $e2 = write($t, "e2.zs", "extern \"c\" {\n    func getpid(): int;\n    func strlen(string \$s): int;\n    func getenv(string \$n): string;\n"
+        . "    func sqrt(float \$x): float;\n}\necho getpid() > 0, strlen(\"abcd\"), getenv(\"ZS_NO_SUCH_VAR\") === null, sqrt(9.0);\n");
+    $u2 = write($t, "u2.zs", "class R { public function close() { echo \"close\"; } }\nfunc f() { func g(\$x) { return \$x + 1; } return g(1); }\n"
+        . "using new R() as \$r { echo \"body\"; }\necho f(), await f();\n");
+    check("extern libc", trim(zsc(["run", $e2])["stdout"]) === "true 4 true 3.0");
+    check("using/await/func zagnieżdżone", lines(zsc(["run", $u2])["stdout"]) === "body close 2 2 ");
+    apiTests($t, $e2);
+}
+
+func main(): int {
+    $here = Path.dirname(Path.absolute(System.args()[0]));
+    $zs = Os.env("ZS_HOME", $here . "/../Z-Sharp");
+    System.setEnv("ZS_HOME", $zs);
+    $zsc = Os.which(Os.env("ZSC", "zsc"));
+    if ($zsc === null) { eecho("brak zsc (ustaw ZSC)"); return 1; }
+    Tool.zsc = $zsc;
+    $t = Os.mkdtemp("zsc-test-");
+    try { suite($zs, $t); }
+    finally { Os.removeAll($t); }
+    return Res.fail;
+}
+
+exit(main());

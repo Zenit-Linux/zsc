@@ -238,7 +238,6 @@ func runtime_obj($tc, $root, $triple, $opts, $level) {
     $dest = Directory.exists($dir) ? $tmp : (tmp_dir() . "/zs_rt.o");
     $args = ["-c", $src, "-o", $dest, $lv, "-std=gnu11", "-w", "-fPIC", "-I", $root . "/runtime/include"];
     if (($tc["ccIsClang"] ?? true) === true) { $args[] = "--target=" . $triple; }
-    if (System.env("ZS_RT") !== "c") { $args[] = "-DZS_NO_UCD"; $args[] = "-DZS_NO_PORTED"; }
     $r = run_tool($cc, $args, "clang (runtime)");
     if (!$r["ok"]) { return $r; }
     if ($dest === $tmp) { File.rename($tmp, $obj); return ["ok" => true, "path" => $obj]; }

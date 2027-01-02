@@ -5,9 +5,9 @@ import llvmtool;
 ##
  * Backend LLVM przez LLVM-C API (nagłówki llvm-c z LLVM 21) zamiast procesów opt / llc.
  *
- * Z# woła bibliotekę mostu libzsllvm (Z-Sharp/runtime/llvm/zsllvm.c, budowana przez scripts/build-zsllvm.sh)
- * systemem `extern "c"`; funkcje zs_llvm_* siedzą w runtime (zs_rt.c) i ładują most przez dlopen,
- * więc brak LLVM 21 nigdy nie psuje samego zsc — wtedy działa klasyczna ścieżka opt/llc/clang (llvmtool).
+ * Z# ładuje bibliotekę mostu libzsllvm (Z-Sharp/runtime/llvm/zsllvm.c, budowana przez zsi scripts/build-zsllvm.zsharp)
+ * sam, przez Raw.dlopen / Raw.dlsym / Raw.call — w runtime C nie ma już żadnego kodu tego mostu.
+ * Brak biblioteki nie psuje zsc: wtedy działa klasyczna ścieżka opt/llc/clang (llvmtool).
  *
  * Tryby (--llvm-api / --no-llvm-api, ZS_LLVM_API=1|0): auto (domyślnie: API jeśli dostępne), force (błąd, gdy brak), off.
  *
@@ -15,13 +15,65 @@ import llvmtool;
  * Obiekt runtime (zs_rt.c) buduje się raz i trafia do cache — jak w ścieżce narzędziowej.
 ##
 
-extern "c" {
-    func zs_llvm_open(string $path): int;
-    func zs_llvm_version(): string;
-    func zs_llvm_triple(): string;
-    func zs_llvm_error(): string;
-    func zs_llvm_emit(string $ll, string $triple, int $level, int $kind, string $out): string;
-    func zs_llvm_jit(string $ll, string $rtobj, string $args): int;
+class Shim {
+    public static $loaded = false;
+    public static $syms = [];
+}
+
+# napis Z# -> bufor C (zakończony NUL); null -> wskaźnik zerowy
+func cstr($s) {
+    if ($s === null) { return 0; }
+    $p = Raw.alloc(strlen($s) + 1);
+    Raw.putStr($p, $s);
+    return $p;
+}
+
+# wskaźnik C -> napis Z#; wskaźnik zerowy -> null
+func zstr($p) { return $p === 0 ? null : Raw.getStr($p, -1); }
+
+func zs_llvm_open($path) {
+    if (Shim.loaded) { return 1; }
+    $h = Raw.dlopen($path === "" ? "libzsllvm.so" : $path);
+    if ($h === 0) { return 0; }
+    $fn = [];
+    foreach (["version", "triple", "error", "emit", "jit"] as $n) {
+        $p = Raw.dlsym($h, "zsllvm_" . $n);
+        if ($p === 0) { return 0; }
+        $fn[$n] = $p;
+    }
+    Shim.syms = $fn;
+    Shim.loaded = true;
+    return 1;
+}
+
+func shim0($name) { return Raw.call(Shim.syms[$name], 0, 0, 0, 0, 0, 0); }
+
+func zs_llvm_version() { return Shim.loaded ? zstr(shim0("version")) : null; }
+func zs_llvm_triple() { return Shim.loaded ? zstr(shim0("triple")) : null; }
+func zs_llvm_error() { return Shim.loaded ? zstr(shim0("error")) : "libzsllvm nie jest załadowana"; }
+
+func zs_llvm_emit($ll, $triple, $level, $kind, $out) {
+    if (!Shim.loaded) { return "libzsllvm nie jest załadowana"; }
+    $a = cstr($ll);
+    $t = cstr($triple);
+    $o = cstr($out);
+    $r = zstr(Raw.call(Shim.syms["emit"], $a, $t, $level, $kind, $o, 0));
+    Raw.free($a);
+    Raw.free($t);
+    Raw.free($o);
+    return $r;
+}
+
+func zs_llvm_jit($ll, $rtobj, $args) {
+    if (!Shim.loaded) { return -100; }
+    $a = cstr($ll);
+    $b = cstr($rtobj);
+    $c = cstr($args);
+    $r = Raw.call(Shim.syms["jit"], $a, $b, $c, 0, 0, 0);
+    Raw.free($a);
+    Raw.free($b);
+    Raw.free($c);
+    return $r;
 }
 
 func mode($opts) {
@@ -83,7 +135,7 @@ func detect($opts, $root) {
             $ver = zs_llvm_version();
             $major = major_of($ver);
             if ($major < $min) {
-                return ["ok" => false, "err" => "zsc: libzsllvm (" . $path . ") jest zbudowana z LLVM " . $ver . " — wymagany LLVM >= " . $min . " (scripts/build-zsllvm.sh)"];
+                return ["ok" => false, "err" => "zsc: libzsllvm (" . $path . ") jest zbudowana z LLVM " . $ver . " — wymagany LLVM >= " . $min . " (zsi scripts/build-zsllvm.zsharp)"];
             }
             $cc = find_cc();
             return ["ok" => true, "api" => true, "major" => $major, "min" => $min, "clang" => $cc, "ccIsClang" => $cc !== null && contains($cc, "clang"),
@@ -91,7 +143,7 @@ func detect($opts, $root) {
         }
         $tried[] = $path;
     }
-    return ["ok" => false, "err" => "zsc: nie załadowano libzsllvm (próbowano: " . join($tried, ", ") . ") — zbuduj: Z-Sharp/scripts/build-zsllvm.sh (LLVM >= " . $min . " z nagłówkami llvm-c)"];
+    return ["ok" => false, "err" => "zsc: nie załadowano libzsllvm (próbowano: " . join($tried, ", ") . ") — zbuduj: Z-Sharp/zsi scripts/build-zsllvm.zsharp (LLVM >= " . $min . " z nagłówkami llvm-c)"];
 }
 
 func level_num($level) {
